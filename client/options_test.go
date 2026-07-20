@@ -169,6 +169,126 @@ func TestWithAuthProvider(t *testing.T) {
 	assert.Equal(t, mockProvider, client.authProvider)
 }
 
+func TestWithHTTPReqHandlerMiddleware(t *testing.T) {
+	var configured []string
+	var handled []string
+	base := &middlewareRecordingHandler{name: "base", calls: &handled}
+	middleware := func(name string) HTTPReqHandlerMiddleware {
+		return func(next HTTPReqHandler) HTTPReqHandler {
+			configured = append(configured, name)
+			return &middlewareRecordingHandler{
+				name:  name,
+				next:  next,
+				calls: &handled,
+			}
+		}
+	}
+
+	a2aClient, err := NewA2AClient(
+		"http://localhost:8080",
+		WithHTTPReqHandler(base),
+		WithHTTPReqHandlerMiddleware(middleware("inner")),
+		WithHTTPReqHandlerMiddleware(middleware("outer")),
+	)
+	require.NoError(t, err)
+
+	_, err = a2aClient.httpReqHandler.Handle(
+		context.Background(),
+		&http.Client{},
+		httptest.NewRequest(http.MethodGet, "http://localhost:8080", nil),
+	)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"inner", "outer"}, configured)
+	assert.Equal(t, []string{"outer", "inner", "base"}, handled)
+}
+
+func TestWithHTTPReqHandlerMiddlewareOptionSemantics(t *testing.T) {
+	t.Run("wraps the default handler", func(t *testing.T) {
+		var gotNext HTTPReqHandler
+		wrapped := &middlewareRecordingHandler{}
+
+		a2aClient, err := NewA2AClient(
+			"http://localhost:8080",
+			WithHTTPReqHandlerMiddleware(func(next HTTPReqHandler) HTTPReqHandler {
+				gotNext = next
+				return wrapped
+			}),
+		)
+		require.NoError(t, err)
+		assert.NotNil(t, gotNext)
+		assert.Same(t, wrapped, a2aClient.httpReqHandler)
+	})
+
+	t.Run("wraps the handler configured at the option point", func(t *testing.T) {
+		custom := &middlewareRecordingHandler{}
+		wrapped := &middlewareRecordingHandler{}
+		var gotNext HTTPReqHandler
+
+		a2aClient, err := NewA2AClient(
+			"http://localhost:8080",
+			WithHTTPReqHandler(custom),
+			WithHTTPReqHandlerMiddleware(func(next HTTPReqHandler) HTTPReqHandler {
+				gotNext = next
+				return wrapped
+			}),
+		)
+		require.NoError(t, err)
+		assert.Same(t, custom, gotNext)
+		assert.Same(t, wrapped, a2aClient.httpReqHandler)
+	})
+
+	t.Run("a later replacement keeps replacement semantics", func(t *testing.T) {
+		replacement := &middlewareRecordingHandler{}
+		a2aClient, err := NewA2AClient(
+			"http://localhost:8080",
+			WithHTTPReqHandlerMiddleware(func(next HTTPReqHandler) HTTPReqHandler {
+				return &middlewareRecordingHandler{next: next}
+			}),
+			WithHTTPReqHandler(replacement),
+		)
+		require.NoError(t, err)
+		assert.Same(t, replacement, a2aClient.httpReqHandler)
+	})
+
+	t.Run("nil middleware and nil result are no-ops", func(t *testing.T) {
+		custom := &middlewareRecordingHandler{}
+		a2aClient, err := NewA2AClient(
+			"http://localhost:8080",
+			WithHTTPReqHandler(custom),
+			WithHTTPReqHandlerMiddleware(nil),
+			WithHTTPReqHandlerMiddleware(func(HTTPReqHandler) HTTPReqHandler {
+				return nil
+			}),
+		)
+		require.NoError(t, err)
+		assert.Same(t, custom, a2aClient.httpReqHandler)
+	})
+}
+
+type middlewareRecordingHandler struct {
+	name  string
+	next  HTTPReqHandler
+	calls *[]string
+}
+
+func (h *middlewareRecordingHandler) Handle(
+	ctx context.Context,
+	httpClient *http.Client,
+	req *http.Request,
+) (*http.Response, error) {
+	if h.calls != nil {
+		*h.calls = append(*h.calls, h.name)
+	}
+	if h.next != nil {
+		return h.next.Handle(ctx, httpClient, req)
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       http.NoBody,
+	}, nil
+}
+
 // mockClientProvider implements auth.ClientProvider for testing
 type mockClientProvider struct{}
 

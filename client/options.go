@@ -23,6 +23,13 @@ type HTTPReqHandler interface {
 	Handle(ctx context.Context, client *http.Client, req *http.Request) (*http.Response, error)
 }
 
+// HTTPReqHandlerMiddleware wraps an HTTP request handler.
+//
+// The middleware receives the handler configured at the point where the
+// middleware option is applied and must return the handler that should be used
+// by the client.
+type HTTPReqHandlerMiddleware func(next HTTPReqHandler) HTTPReqHandler
+
 // WithHTTPClient sets a custom http.Client for the A2AClient.
 func WithHTTPClient(client *http.Client) Option {
 	return func(c *A2AClient) {
@@ -123,6 +130,25 @@ func WithAuthProvider(provider auth.ClientProvider) Option {
 func WithHTTPReqHandler(handler HTTPReqHandler) Option {
 	return func(c *A2AClient) {
 		c.httpReqHandler = handler
+	}
+}
+
+// WithHTTPReqHandlerMiddleware wraps the HTTP request handler configured at
+// the point where this option is applied.
+//
+// Options are applied from left to right. Therefore, when multiple middleware
+// options are provided, the last middleware is the outermost handler. A nil
+// middleware or a middleware that returns nil leaves the current handler
+// unchanged.
+func WithHTTPReqHandlerMiddleware(middleware HTTPReqHandlerMiddleware) Option {
+	return func(c *A2AClient) {
+		if middleware == nil {
+			return
+		}
+		handler := middleware(c.httpReqHandler)
+		if handler != nil {
+			c.httpReqHandler = handler
+		}
 	}
 }
 
